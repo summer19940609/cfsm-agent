@@ -7,7 +7,7 @@ const (
 	legacyAgentVersion          = "1.0.0"
 	maxTrafficCorrectionGB      = 1000000
 	autoUpdateDelay             = 60 * time.Second
-	configSchemaVersion         = "7"
+	configSchemaVersion         = "8"
 	defaultReportIntervalSec    = 60
 	defaultWSSReportIntervalSec = 2
 	// 单个上报窗口的硬上限：正常 60s/2s 窗口约 30 条，只有 REPORT_INTERVAL 远大于
@@ -38,6 +38,7 @@ type Config struct {
 	Node2           string
 	Node3           string
 	Node4           string
+	PingTargets     []PingTarget
 	Interface       string
 	ResetDay        int
 	ConnectionMode  string
@@ -94,6 +95,20 @@ type UninstallOptions struct {
 	All      bool
 }
 
+type PingTarget struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Target string `json:"target"`
+}
+
+type PingTargetResult struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Target string `json:"target"`
+	Ping   any    `json:"ping"`
+	Loss   any    `json:"loss"`
+}
+
 type ProbeResult struct {
 	RTTMs int
 	Loss  int
@@ -111,6 +126,7 @@ type ProbeSnapshot struct {
 	Node2 ProbeResult
 	Node3 ProbeResult
 	Node4 ProbeResult
+	Extra map[string]ProbeResult
 }
 
 type Metrics struct {
@@ -159,6 +175,7 @@ type Metrics struct {
 	LossNode2    any
 	LossNode3    any
 	LossNode4    any
+	PingTargets  []PingTargetResult
 }
 
 func (m Metrics) scope() string {

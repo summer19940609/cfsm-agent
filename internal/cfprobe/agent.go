@@ -888,6 +888,7 @@ func (a *Agent) buildMetrics(cfg Config, cpu string, netNow NetBytes, rxSpeed, t
 		LossNode2:    probeLossValue(cfg.Node2, probes.Node2),
 		LossNode3:    probeLossValue(cfg.Node3, probes.Node3),
 		LossNode4:    probeLossValue(cfg.Node4, probes.Node4),
+		PingTargets:  pingTargetResults(cfg.PingTargets, probes.Extra),
 	}
 }
 
@@ -1177,6 +1178,7 @@ func valueOrZero[T ~int64 | ~uint64](value *T) T {
 func (a *Agent) networkWorker(ctx context.Context) {
 	var lastIP, lastProbe time.Time
 	var ctHistory, cuHistory, cmHistory, bdHistory, node1History, node2History, node3History, node4History rollingProbeHistory
+	extraHistories := map[string]*rollingProbeHistory{}
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -1209,6 +1211,16 @@ func (a *Agent) networkWorker(ctx context.Context) {
 				snap.Node2 = node2History.snapshot(now)
 				snap.Node3 = node3History.snapshot(now)
 				snap.Node4 = node4History.snapshot(now)
+				snap.Extra = map[string]ProbeResult{}
+				for _, t := range cfg.PingTargets {
+					h, ok := extraHistories[t.ID]
+					if !ok {
+						h = &rollingProbeHistory{}
+						extraHistories[t.ID] = h
+					}
+					h.add(now, probeHistoryKey(cfg.PingMode, t.Target), measureProbe(cfg.PingMode, t.Target, cfg.PingSource, metricsProbeSampleCount, defaultMetricsTCPPort, a.log))
+					snap.Extra[t.ID] = h.snapshot(now)
+				}
 				lastProbe = now
 				needUpdate = true
 			}
@@ -1243,6 +1255,9 @@ func (a *Agent) networkWorker(ctx context.Context) {
 				}
 				if snap.Node4 == (ProbeResult{}) {
 					snap.Node4 = a.probes.Node4
+				}
+				if snap.Extra == nil {
+					snap.Extra = a.probes.Extra
 				}
 				a.probes = snap
 				a.mu.Unlock()
@@ -1284,7 +1299,7 @@ func (a *Agent) applyRemoteConfigWithOptions(body []byte, headers http.Header, a
 	if len(body) == 0 {
 		return errors.New("empty body")
 	}
-	if len(body) > 1024 {
+	if len(body) > 16384 {
 		return errors.New("response too large")
 	}
 	raw := strings.TrimSpace(string(body))
@@ -1312,6 +1327,7 @@ func (a *Agent) applyRemoteConfigWithOptions(body []byte, headers http.Header, a
 		"node_2":              true,
 		"node_3":              true,
 		"node_4":              true,
+		"ping_targets":        true,
 		"interface":           true,
 		"connection_mode":     true,
 		"ping_mode":           true,
@@ -1328,7 +1344,7 @@ func (a *Agent) applyRemoteConfigWithOptions(body []byte, headers http.Header, a
 	if update != "" && update != "0" && update != "1" {
 		return fmt.Errorf("invalid update %s", update)
 	}
-	hasConfig := values.Has("collect_interval") || values.Has("report_interval") || values.Has("wss_report_interval") || values.Has("reset_day") || values.Has("schema_version") || values.Has("interface") || values.Has("connection_mode") || values.Has("ping_mode") || values.Has("node_1") || values.Has("node_2") || values.Has("node_3") || values.Has("node_4")
+	hasConfig := values.Has("collect_interval") || values.Has("report_interval") || values.Has("wss_report_interval") || values.Has("reset_day") || values.Has("schema_version") || values.Has("interface") || values.Has("connection_mode") || values.Has("ping_mode") || values.Has("node_1") || values.Has("node_2") || values.Has("node_3") || values.Has("node_4") || values.Has("ping_targets")
 	hasCorrection := values.Has("rx_correction") || values.Has("tx_correction")
 	cfg := a.configSnapshot()
 	if !hasConfig {
@@ -1370,8 +1386,12 @@ func (a *Agent) applyRemoteConfigWithOptions(body []byte, headers http.Header, a
 	if reset < 0 || reset > 31 {
 		return fmt.Errorf("invalid reset_day %d", reset)
 	}
-	if values.Get("schema_version") != configSchemaVersion {
-		return fmt.Errorf("invalid schema_version %s", values.Get("schema_version"))
+	if sv := values.Get("schema_version"); sv != configSchemaVersion && sv != "7" {
+		return fmt.Errorf("invalid schema_version %s", sv)
+	}
+	pingTargets, err := parsePingTargets(values.Get("ping_targets"))
+	if err != nil {
+		return err
 	}
 	if report < collect {
 		return errors.New("report_interval less than collect_interval")
@@ -1411,6 +1431,7 @@ func (a *Agent) applyRemoteConfigWithOptions(body []byte, headers http.Header, a
 		nextCfg.Node2 = values.Get("node_2")
 		nextCfg.Node3 = values.Get("node_3")
 		nextCfg.Node4 = values.Get("node_4")
+		nextCfg.PingTargets = pingTargets
 		nextCfg.Interface = iface
 		nextCfg.ConnectionMode = connectionMode
 		nextCfg.PingMode = pingMode
@@ -1496,7 +1517,8 @@ func remoteConfigDiffers(cfg Config, values url.Values, collect, report, reset i
 		cfg.Node4 != values.Get("node_4") ||
 		cfg.Interface != iface ||
 		cfg.ConnectionMode != connectionMode ||
-		cfg.PingMode != pingMode
+		cfg.PingMode != pingMode ||
+		!pingTargetsEqual(cfg.PingTargets, mustParsePingTargets(values.Get("ping_targets")))
 }
 func inIntSet(v int, allowed ...int) bool {
 	for _, item := range allowed {
